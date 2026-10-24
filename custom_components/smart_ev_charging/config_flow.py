@@ -61,6 +61,9 @@ STEP_USER_DATA_SCHEMA = probatio.Schema(
 
 PROVIDER_OPTIONS_SCHEMA = probatio.Schema(
     {
+        probatio.Required(CONF_SOC_ENTITY): EntitySelector(
+            EntitySelectorConfig(domain=["sensor", "number", "input_number"])
+        ),
         probatio.Optional(CONF_CHARGER_CONTROL_ENABLED, default=False): BooleanSelector(),
         probatio.Optional(CONF_CHARGER_PHASES, default=1): NumberSelector(
             NumberSelectorConfig(min=1, max=3, step=2, mode=NumberSelectorMode.BOX)
@@ -167,6 +170,7 @@ class SmartEVChargingOptionsFlow(config_entries.OptionsFlow):
                 errors["base"] = "invalid_control"
             else:
                 new_options = dict(self.config_entry.options)
+                new_options[CONF_SOC_ENTITY] = user_input[CONF_SOC_ENTITY]
                 if price_entity:
                     new_options[CONF_PRICE_ENTITY] = price_entity
                 else:
@@ -180,11 +184,16 @@ class SmartEVChargingOptionsFlow(config_entries.OptionsFlow):
 
                 return self.async_create_entry(data=new_options)
 
+        current_soc_entity = self.config_entry.options.get(
+            CONF_SOC_ENTITY, self.config_entry.data.get(CONF_SOC_ENTITY)
+        )
         current_price_entity = self.config_entry.options.get(
             CONF_PRICE_ENTITY,
             self.config_entry.data.get(CONF_PRICE_ENTITY),
         )
         suggested: dict[str, Any] = {}
+        if current_soc_entity:
+            suggested[CONF_SOC_ENTITY] = current_soc_entity
         if current_price_entity:
             suggested[CONF_PRICE_ENTITY] = current_price_entity
 
