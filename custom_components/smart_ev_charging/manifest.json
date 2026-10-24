@@ -9,5 +9,5 @@
   "integration_type": "hub",
   "iot_class": "calculated",
   "issue_tracker": "https://github.com/ProtonJeroen/home-assistant-smart-ev-charging/issues",
-  "version": "0.6.4"
+  "version": "0.6.5"
 }
