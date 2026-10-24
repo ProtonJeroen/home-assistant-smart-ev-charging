@@ -194,7 +194,7 @@ def calculate_rolling_plan(
     ))
     if not slots:
         return calculate_smart_plan(
-            (), start, start + timedelta(seconds=1),
+            (), start, start + timedelta(minutes=2),
             required_minutes, charge_power_kw,
         )
 
