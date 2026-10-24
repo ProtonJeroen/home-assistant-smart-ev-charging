@@ -33,6 +33,7 @@
     "step": {
       "providers": {
         "data": {
+          "soc_entity": "Vehicle SOC source",
           "price_entity": "Electricity price entity",
           "charger_status_entity": "Charger status entity",
           "charger_connected_entity": "Vehicle connected entity",
@@ -46,6 +47,7 @@
           "charger_phases": "Number of active charging phases"
         },
         "data_description": {
+          "soc_entity": "Choose the entity reporting the vehicle battery percentage, for example WiCAN Pro SOC_D. Changing it switches tracking to the new source.",
           "price_entity": "Select a sensor with a prices attribute. For Frank Energie, choose the current all-in electricity price sensor.",
           "charger_status_entity": "Optional Easee/Home Assistant sensor containing charger status.",
           "charger_connected_entity": "Required for automatic control. Select a binary sensor that is on when the vehicle is connected, including while paused.",

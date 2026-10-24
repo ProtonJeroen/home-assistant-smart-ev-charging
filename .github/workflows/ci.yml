@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    name: Python tests and Ruff
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install Ruff
+        run: python -m pip install ruff
+
+      - name: Compile Python sources
+        run: python -m compileall -q custom_components/smart_ev_charging tests
+
+      - name: Ruff static analysis
+        run: ruff check --select E4,E7,E9,F custom_components/smart_ev_charging tests
+
+      - name: Run unit tests (including translation checks)
+        run: python -m unittest discover -s tests -p "test_*.py" -v
+
+  hassfest:
+    name: Home Assistant Hassfest
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate Home Assistant integration
+        uses: home-assistant/actions/hassfest@master
+
+  hacs:
+    name: HACS validation (public repositories)
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate HACS integration
+        uses: hacs/action@main
+        with:
+          category: integration
