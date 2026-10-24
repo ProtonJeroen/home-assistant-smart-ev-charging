@@ -1,13 +1,13 @@
 {
+  "domain": "smart_ev_charging",
+  "name": "Smart EV Charging",
   "codeowners": [
     "@ProtonJeroen"
   ],
   "config_flow": true,
   "documentation": "https://github.com/ProtonJeroen/home-assistant-smart-ev-charging",
-  "domain": "smart_ev_charging",
   "integration_type": "hub",
+  "iot_class": "calculated",
   "issue_tracker": "https://github.com/ProtonJeroen/home-assistant-smart-ev-charging/issues",
-  "name": "Smart EV Charging",
-  "version": "0.6.4",
-  "iot_class": "calculated"
+  "version": "0.6.4"
 }
