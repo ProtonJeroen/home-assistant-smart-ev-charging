@@ -128,6 +128,22 @@ class RuntimeTest(unittest.TestCase):
             self.assertEqual(self.r.requested_power_w, 0)
             self.assertEqual(self.r.status, status)
 
+    def test_soc_source_override_and_fallback(self):
+        self.assertEqual(self.r.current_soc, 40.0)
+        self.assertIn('sensor.soc', self.r.configured_external_entity_ids)
+        self.r.entry.options['soc_entity'] = 'sensor.wicanpro_soc'
+        new_soc = SimpleNamespace(state='99.5', attributes={})
+        self.hass.states.get = lambda entity: (
+            new_soc if entity == 'sensor.wicanpro_soc'
+            else self.state if entity == 'sensor.soc' else self.price
+        )
+        self.assertEqual(self.r.current_soc, 99.5)
+        self.assertIn('sensor.wicanpro_soc', self.r.configured_external_entity_ids)
+        self.assertNotIn('sensor.soc', self.r.configured_external_entity_ids)
+        new_soc.state = 'unavailable'
+        self.assertIsNone(self.r.current_soc)
+        self.assertEqual(self.r.status, 'vehicle_data_unavailable')
+
     def test_existing_smart_mode_still_needs_departure(self):
         self.r._settings['charging_mode'] = 'smart'
         self.assertFalse(self.r.preferred_charge_now)
