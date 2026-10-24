@@ -4,8 +4,6 @@ on:
   push:
     branches:
       - main
-      - "feature/**"
-      - "fix/**"
   pull_request:
   workflow_dispatch:
 
@@ -52,7 +50,8 @@ jobs:
         uses: home-assistant/actions/hassfest@master
 
   hacs:
-    name: HACS validation
+    name: HACS validation (public repositories)
+    if: ${{ !github.event.repository.private }}
     runs-on: ubuntu-latest
     steps:
       - name: Validate HACS integration
