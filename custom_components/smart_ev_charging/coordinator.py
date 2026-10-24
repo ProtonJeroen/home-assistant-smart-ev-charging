@@ -105,8 +105,7 @@ class SmartEVChargingRuntime:
         """Listen for source changes and time-based strategy transitions."""
         self.entry.async_on_unload(self.control.cancel)
         self.control.schedule()
-        tracked_entities = [self.entry.data[CONF_SOC_ENTITY]]
-        tracked_entities.extend(sorted(self._tracked_external_entity_ids))
+        tracked_entities = sorted(self._tracked_external_entity_ids)
 
         self.entry.async_on_unload(
             async_track_state_change_event(
@@ -153,7 +152,7 @@ class SmartEVChargingRuntime:
 
     @property
     def current_soc(self) -> float | None:
-        state = self.hass.states.get(self.entry.data[CONF_SOC_ENTITY])
+        state = self.hass.states.get(self._configured_option_entity_id(CONF_SOC_ENTITY))
         if state is None or state.state in (STATE_UNKNOWN, STATE_UNAVAILABLE):
             return None
         try:
@@ -202,6 +201,10 @@ class SmartEVChargingRuntime:
     def _configured_external_entity_ids(self) -> set[str]:
         """Return external entities that must trigger runtime refreshes."""
         entity_ids: set[str] = set()
+        soc_entity = self._configured_option_entity_id(CONF_SOC_ENTITY)
+        if soc_entity:
+            entity_ids.add(soc_entity)
+
         price_entity = self._configured_price_entity_id()
         if price_entity:
             entity_ids.add(price_entity)
