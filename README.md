@@ -12,9 +12,9 @@ The integration is designed around interchangeable providers:
 - **Energy prices** — a generic Home Assistant price entity; Frank Energie is the first tested provider.
 - **Charger control** — optional guarded control through selected Home Assistant scripts, with Easee as the first example.
 - **Home Energy Manager** — Smart EV Charging exposes a generic requested-power signal so a central energy manager can decide how much power the EV may use.
-- **Battery learning** — future versions will learn usable battery capacity, charging efficiency and an estimated capacity-based SOH from real charging sessions.
+- **Calculated SOH** — read-only battery capacity estimates based on metered charging sessions.
 
-## Current scope — v0.6.2
+## Current scope — v0.7.0
 
 Version 0.5 adds opt-in charger control, disabled by default.
 
@@ -354,3 +354,39 @@ a Home Assistant notification automation. Its `reason` attribute reports:
 
 These warnings are advisory. They do not override the charger or send push
 notifications on their own. Monitor the control status for blocked commands.
+
+## Calculated battery SOH / Berekende SOH (v0.7.0)
+
+Configure vehicle SOC, a connected binary sensor, and cumulative **session**
+energy from the charger. For scheduled charging, also configure measured
+charger power (preferred) or status so stops can be detected before the
+vehicle sleeps. No charger control is required.
+
+- The sensor uses the selected SOC source, even after an options change.
+  It starts measuring on positive power, charging status or, if neither is
+  available, a rise in session energy between fresh readings.
+- At zero power or a recognized stopped status, a valid estimate is saved.
+  Late meter readings can update it. After a pause, charging continues from
+  the original baseline and replaces the same sample. Disconnect closes
+  the session. With energy alone, disconnect is the finalization signal.
+- SOC and energy reports older than 15 minutes are treated as missing.
+  Waiting before charging and sleeping during a detected pause are allowed.
+  Missing data during active charging, falling SOC or a counter reset can
+  invalidate the remaining session. A previously saved stop is retained.
+- The last 20 valid capacities are stored locally. In-progress baselines
+  are not restored. If a stop was already counted before a restart, a
+  disconnect is required before another sample can be recorded. Changing
+  sources, reference capacity or efficiency clears incompatible history.
+
+For at least 30 percentage points of SOC gain, estimated usable kWh equals
+the increase in metered kWh times configured efficiency (%) divided by the
+SOC gain in percentage points. Values outside 40–120% of the configured
+original usable capacity are discarded. Example: 11.5 kWh at 92% for a
+40-point gain gives 26.45 kWh, or 94.5% of a 28 kWh reference.
+
+The sensor is unavailable until three samples are accepted. It uses their
+median capacity relative to the reference. Five or more samples with
+relative spread at most 5% qualify as consistent. This measures repeatability,
+not accuracy. Efficiency, auxiliary loads and SOC rounding affect estimates.
+Attributes include sample count, spread, capacity, quality and last observation.
+The estimate never changes charging decisions, limits or planning capacity.
