@@ -33,6 +33,7 @@
     "step": {
       "providers": {
         "data": {
+          "soc_entity": "Voertuig-SoC-bron",
           "price_entity": "Elektriciteitsprijs-entiteit",
           "charger_status_entity": "Laadpaal status-entiteit",
           "charger_connected_entity": "Auto aangesloten-entiteit",
@@ -46,6 +47,7 @@
           "charger_phases": "Aantal actieve laadfasen"
         },
         "data_description": {
+          "soc_entity": "Kies de sensor die de actuele acculading in procenten geeft, bijvoorbeeld WiCAN Pro SOC_D. Bij wijzigen wordt de nieuwe sensor direct gevolgd.",
           "price_entity": "Selecteer een sensor met een prices-attribuut. Kies bij Frank Energie de huidige all-in elektriciteitsprijssensor.",
           "charger_status_entity": "Optionele Easee/Home Assistant sensor met de laadpaalstatus.",
           "charger_connected_entity": "Vereist bij automatische bediening. Kies een binaire sensor die Aan is als de auto aangesloten is, ook tijdens pauzeren.",
@@ -65,6 +67,9 @@
   },
   "entity": {
     "binary_sensor": {
+      "departure_risk": {
+        "name": "Laaddoel bij vertrek in gevaar"
+      },
       "must_charge_now": {
         "name": "Moet nu laden"
       },

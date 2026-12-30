@@ -35,12 +35,20 @@ def prices(count=24, minutes=60):
 
 
 class RollingPlannerTest(unittest.TestCase):
-    def test_selects_4_5_and_16_hours(self):
+    def test_legacy_hours_setting_does_not_cap_required_charge(self):
         for hours in (4, 5, 16):
-            plan = planner.calculate_rolling_plan(prices(), NOW, hours, 24*60, 3.6)
+            plan = planner.calculate_rolling_plan(prices(), NOW, hours, 5*60, 3.6)
             self.assertTrue(plan.coverage_complete)
-            self.assertEqual(plan.planned_minutes, hours*60)
-            self.assertEqual([s.price for s in plan.slots], list(range(hours)))
+            self.assertEqual(plan.planned_minutes, 5*60)
+            self.assertEqual([s.price for s in plan.slots], list(range(5)))
+
+    def test_planner_uses_available_prices_beyond_24_hours(self):
+        slots = list(prices(30))
+        cheap = slots[25]
+        slots[25] = models.PriceSlot(cheap.start, cheap.end, -1)
+        plan = planner.calculate_rolling_plan(tuple(slots), NOW, 4, 60, 3.6)
+        self.assertTrue(plan.coverage_complete)
+        self.assertEqual([s.start for s in plan.slots], [cheap.start])
 
     def test_soc_need_shortens_hours(self):
         plan = planner.calculate_rolling_plan(prices(), NOW, 5, 75, 3.6)
@@ -52,21 +60,23 @@ class RollingPlannerTest(unittest.TestCase):
         for i in (3, 8, 30, 70):
             s = slots[i]
             slots[i] = models.PriceSlot(s.start, s.end, -1)
-        plan = planner.calculate_rolling_plan(tuple(slots), NOW, 1, 500, 3.6)
+        plan = planner.calculate_rolling_plan(tuple(slots), NOW, 1, 60, 3.6)
         self.assertEqual([s.start for s in plan.slots], [slots[i].start for i in (3,8,30,70)])
         self.assertLess(plan.estimated_cost, 0)
 
     def test_partial_current_interval_and_outside_horizon(self):
         slots = prices(26)
         now = NOW + timedelta(minutes=30)
-        plan = planner.calculate_rolling_plan(slots, now, 1, 300, 3.6)
+        plan = planner.calculate_rolling_plan(slots, now, 1, 60, 3.6)
         self.assertEqual(plan.slots[0].start, now)
         self.assertEqual(plan.slots[0].minutes, 30)
         self.assertEqual(plan.planned_minutes, 60)
         self.assertTrue(all(now <= s.start < now+timedelta(hours=24) for s in plan.slots))
 
     def test_missing_prices_and_gap(self):
-        for slots in (prices(23), prices()[:10]+prices()[11:], ()):
+        # A continuous 23-hour source is valid: the price source sets the horizon.
+        self.assertTrue(planner.calculate_rolling_plan(prices(23), NOW, 4, 300, 3.6).coverage_complete)
+        for slots in (prices()[:10]+prices()[11:], ()):
             self.assertFalse(planner.calculate_rolling_plan(slots, NOW, 4, 300, 3.6).coverage_complete)
 
     def test_dst_uses_24_elapsed_hours(self):
@@ -78,10 +88,12 @@ class RollingPlannerTest(unittest.TestCase):
         self.assertEqual(plan.planned_minutes, 1440)
         self.assertEqual(plan.slots[-1].end-start, timedelta(hours=24))
 
-    def test_invalid_hours(self):
-        for hours in (0, 25, float('nan'), float('inf')):
+    def test_invalid_requirements(self):
+        for duration in (-1, float('nan'), float('inf')):
             with self.assertRaises(ValueError):
-                planner.calculate_rolling_plan(prices(), NOW, hours, 300, 3.6)
+                planner.calculate_rolling_plan(prices(), NOW, 4, duration, 3.6)
+        with self.assertRaises(ValueError):
+            planner.calculate_rolling_plan(prices(), NOW.replace(tzinfo=None), 4, 300, 3.6)
 
 
 class RuntimeTest(unittest.TestCase):
@@ -113,6 +125,28 @@ class RuntimeTest(unittest.TestCase):
         self.assertAlmostEqual(self.r.battery_health.capacity, 26.6)
         self.assertEqual(len(saves[-1]['samples']), 3)
 
+    def test_health_tracks_selected_soc_and_power_across_sleep(self):
+        self.r.entry.options.update(soc_entity='sensor.wican',
+                                    charger_connected_entity='binary_sensor.connected',
+                                    charger_session_energy_entity='sensor.energy',
+                                    charger_power_entity='sensor.power')
+        soc = SimpleNamespace(state='30', last_reported=NOW)
+        energy = SimpleNamespace(state='0', attributes={'unit_of_measurement': 'Wh'}, last_reported=NOW)
+        power = SimpleNamespace(state='3.6', attributes={'unit_of_measurement': 'kW'}, last_reported=NOW)
+        self.hass.states.get = {'sensor.wican': soc, 'sensor.soc': self.state,
+            'binary_sensor.connected': SimpleNamespace(state='on'),
+            'sensor.energy': energy, 'sensor.power': power}.get
+        self.r._update_battery_health()
+        self.assertIsNotNone(self.r.battery_health.active)
+        soc.state, energy.state, power.state = '70', '12000', '0'
+        self.r._update_battery_health()
+        soc.last_reported = NOW - timedelta(hours=5)
+        self.r._update_battery_health()
+        self.assertAlmostEqual(self.r.battery_health.samples[0], 27.6)
+        self.r.entry.options['soc_entity'] = 'sensor.soc'
+        self.r._update_battery_health()
+        self.assertEqual(self.r.battery_health.samples, [])
+
     def test_health_rejects_stale_soc(self):
         self.r.entry.options.update(charger_connected_entity='binary_sensor.connected',
                                     charger_session_energy_entity='sensor.energy')
@@ -143,7 +177,7 @@ class RuntimeTest(unittest.TestCase):
 
     def test_missing_prices_waits_even_with_expired_deadline(self):
         self.r._settings['departure'] = (NOW-timedelta(hours=1)).isoformat()
-        self.price.attributes['prices'] = self.price.attributes['prices'][:23]
+        self.price.attributes['prices'] = self.price.attributes['prices'][:10] + self.price.attributes['prices'][11:]
         self.assertFalse(self.r.smart_plan_ready)
         self.assertEqual(self.r.requested_power_w, 0)
         self.assertEqual(self.r.status, 'waiting_for_price_data')
@@ -160,16 +194,32 @@ class RuntimeTest(unittest.TestCase):
             self.assertEqual(self.r.requested_power_w, 0)
             self.assertEqual(self.r.status, status)
 
+    def test_soc_source_override_and_fallback(self):
+        self.assertEqual(self.r.current_soc, 40.0)
+        self.assertIn('sensor.soc', self.r.configured_external_entity_ids)
+        self.r.entry.options['soc_entity'] = 'sensor.wicanpro_soc'
+        new_soc = SimpleNamespace(state='99.5', attributes={})
+        self.hass.states.get = lambda entity: (
+            new_soc if entity == 'sensor.wicanpro_soc'
+            else self.state if entity == 'sensor.soc' else self.price
+        )
+        self.assertEqual(self.r.current_soc, 99.5)
+        self.assertIn('sensor.wicanpro_soc', self.r.configured_external_entity_ids)
+        self.assertNotIn('sensor.soc', self.r.configured_external_entity_ids)
+        new_soc.state = 'unavailable'
+        self.assertIsNone(self.r.current_soc)
+        self.assertEqual(self.r.status, 'vehicle_data_unavailable')
+
     def test_existing_smart_mode_still_needs_departure(self):
         self.r._settings['charging_mode'] = 'smart'
         self.assertFalse(self.r.preferred_charge_now)
         self.assertEqual(self.r.status, 'departure_not_set')
 
-    def test_hours_cap_does_not_require_full_soc_duration(self):
+    def test_legacy_hours_setting_does_not_truncate_charge_duration(self):
         self.r._settings['cheap_hours'] = 0.25
         self.assertTrue(self.r.smart_plan_ready)
-        self.assertEqual(self.r.planned_minutes, 15)
-        self.assertGreater(self.r.charging_estimate.duration_minutes, 15)
+        self.assertAlmostEqual(self.r.planned_minutes, self.r.charging_estimate.duration_minutes)
+        self.assertGreater(self.r.planned_minutes, 15)
 
 if __name__ == '__main__':
     unittest.main()

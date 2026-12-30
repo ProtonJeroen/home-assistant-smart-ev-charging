@@ -12,9 +12,9 @@ The integration is designed around interchangeable providers:
 - **Energy prices** — a generic Home Assistant price entity; Frank Energie is the first tested provider.
 - **Charger control** — optional guarded control through selected Home Assistant scripts, with Easee as the first example.
 - **Home Energy Manager** — Smart EV Charging exposes a generic requested-power signal so a central energy manager can decide how much power the EV may use.
-- **Calculated SOH** — a read-only capacity estimate from completed charging sessions, using your configured charging efficiency.
+- **Calculated SOH** — read-only battery capacity estimates based on metered charging sessions.
 
-## Current scope — v0.6.2
+## Current scope — v0.7.0
 
 Version 0.5 adds opt-in charger control, disabled by default.
 
@@ -312,44 +312,81 @@ For commissioning, observe a low-current start, waiting-slot pause, deadline
 start, SOC loss, disconnected vehicle and target reached, then disable control.
 
 
-## Calculated battery SOH / Berekende SOH
+## Available-price-horizon smart charging (v0.6.4)
 
-The new **Calculated SOH** sensor estimates capacity-based health independently
-of vehicle-reported SOH. Select a connected binary sensor and charger session
-energy sensor in Configure; SOC must be kept updated by the vehicle integration.
-The configured battery capacity must be the vehicle's original **usable** capacity
-(e.g. 28 kWh only if that is the correct usable reference for your vehicle).
+The rolling smart charging mode now selects the cheapest intervals from **all
+future prices currently published** by the configured provider, rather than
+only the next 24 hours. There is no maximum waiting time. The duration is
+based on the energy needed to reach target SOC; the old `cheap_hours` setting
+is retained for compatibility but is not used as a charging-duration cap in
+this mode. A complete, gap-free price horizon is required before a smart plan
+is activated. When new prices arrive the plan is recalculated.
 
-For each observed plug-in session:
+Departure-based planning remains limited by departure minus the safety margin.
+`Charge now` remains immediate. Charger safety controls are unchanged.
 
-`usable capacity = (end energy - start energy) * efficiency / SOC gain`
+## Departure recovery and monitoring (v0.6.6)
 
-Here efficiency and SOC gain are both in percentage units. SOH is this capacity
-divided by the configured original usable capacity, times 100. Efficiency is an
-assumption, not learned simultaneously. Charger energy includes losses and
-auxiliary consumption; temperature, SOC calibration and asynchronous sensor
-updates introduce systematic uncertainty that more sessions cannot eliminate.
-This is an indicative estimate, not a battery diagnostic or warranty measurement.
-Values above 100% are not silently capped.
+In Smart charge with departure, the planner keeps the most recent complete
+price forecast in memory for the same price source and ready time. If an
+update is unavailable, has gaps or contains overlapping intervals, the
+planner uses that forecast for the remaining window. It still recalculates
+from the current SOC, time, target and charging settings. The plan attribute
+`using_saved_prices` identifies this fallback. A complete new forecast
+can move charging to cheaper slots. Reloading or restarting clears the cache.
 
-- At least 30 percentage points SOC gain and positive energy are required.
-- A session is finalized when the connected sensor changes to off, using its
-  last valid connected readings. Smart charging pauses do not end the session.
-- SOC and energy sources must report at least once every 15 minutes. Cached or
-  missing data during a session, a decreasing SOC or energy counter reset
-  discards that session. Samples outside 40–120% of reference capacity are rejected.
-- Three accepted sessions expose a provisional result; fewer show unavailable.
-- Five or more samples with relative standard deviation at most 5% are labelled
-  `consistent_estimate`. This describes repeatability, not guaranteed accuracy.
-  Five to ten comparable sessions is a practical collection target, not a
-  scientifically validated minimum. Repeated 20–100% charging is not required.
-- Attributes expose accepted session count, spread, reference capacity,
-  assumed efficiency, estimated capacity and the last observation reason.
-- The last 20 accepted capacities survive restarts. In-progress sessions do not;
-  after restart a fresh baseline is taken and must itself gain at least 30 points.
-  Changing SOC/energy/connection sources, reference capacity or efficiency resets
-  the history to avoid mixing incompatible estimates.
+Before the first complete forecast, Smart charge waits for prices until
+the latest safe start. Both departure modes can then request charging
+without prices. A valid SOC and all charger control checks remain required.
+The mode without departure does not use this fallback.
 
-The estimate does not alter charging power, charging decisions or planning capacity.
-Normal charging sessions are sufficient; do not charge to 100% solely to populate
-this sensor. No historical sessions are imported automatically.
+The **Departure charge target at risk** problem binary sensor can trigger
+a Home Assistant notification automation. Its `reason` attribute reports:
+
+- `soc_unavailable` or `insufficient_time` when SOC is missing or even the
+  configured charging rate cannot reach the target by departure.
+- `no_power` or `power_unavailable` after five minutes without positive
+  readings from a configured power sensor during a continuous request.
+- `low_power` if, after five minutes of requesting charge, the latest measured
+  rate would miss departure even if sustained until then.
+- `no_soc_progress` after at least 15 minutes without a SOC increase during
+  a request (longer if two percentage points normally take longer).
+
+These warnings are advisory. They do not override the charger or send push
+notifications on their own. Monitor the control status for blocked commands.
+
+## Calculated battery SOH / Berekende SOH (v0.7.0)
+
+Configure vehicle SOC, a connected binary sensor, and cumulative **session**
+energy from the charger. For scheduled charging, also configure measured
+charger power (preferred) or status so stops can be detected before the
+vehicle sleeps. No charger control is required.
+
+- The sensor uses the selected SOC source, even after an options change.
+  It starts measuring on positive power, charging status or, if neither is
+  available, a rise in session energy between fresh readings.
+- At zero power or a recognized stopped status, a valid estimate is saved.
+  Late meter readings can update it. After a pause, charging continues from
+  the original baseline and replaces the same sample. Disconnect closes
+  the session. With energy alone, disconnect is the finalization signal.
+- SOC and energy reports older than 15 minutes are treated as missing.
+  Waiting before charging and sleeping during a detected pause are allowed.
+  Missing data during active charging, falling SOC or a counter reset can
+  invalidate the remaining session. A previously saved stop is retained.
+- The last 20 valid capacities are stored locally. In-progress baselines
+  are not restored. If a stop was already counted before a restart, a
+  disconnect is required before another sample can be recorded. Changing
+  sources, reference capacity or efficiency clears incompatible history.
+
+For at least 30 percentage points of SOC gain, estimated usable kWh equals
+the increase in metered kWh times configured efficiency (%) divided by the
+SOC gain in percentage points. Values outside 40–120% of the configured
+original usable capacity are discarded. Example: 11.5 kWh at 92% for a
+40-point gain gives 26.45 kWh, or 94.5% of a 28 kWh reference.
+
+The sensor is unavailable until three samples are accepted. It uses their
+median capacity relative to the reference. Five or more samples with
+relative spread at most 5% qualify as consistent. This measures repeatability,
+not accuracy. Efficiency, auxiliary loads and SOC rounding affect estimates.
+Attributes include sample count, spread, capacity, quality and last observation.
+The estimate never changes charging decisions, limits or planning capacity.

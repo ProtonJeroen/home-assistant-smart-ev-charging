@@ -45,7 +45,7 @@ class HealthTest(unittest.TestCase):
         for bad_soc, bad_energy, connected in [(None, 10, True), (50, None, True),
                 (50, 10, None), (19, 10, True), (50, 0, True),
                 (float('nan'), 10, True), (50, float('inf'), True)]:
-            self.h.observe(True, 20, 5, CONTEXT)
+            self.h.observe(True, 20, 5, CONTEXT, charging=True)
             self.h.observe(connected, bad_soc, bad_energy, CONTEXT)
             self.h.observe(True, 100, 30, CONTEXT)
             self.h.observe(False, None, None, CONTEXT)
@@ -91,4 +91,52 @@ class HealthTest(unittest.TestCase):
         self.session()
         for _ in range(3):
             self.h.observe(False, None, None, CONTEXT)
+        self.assertEqual(len(self.h.samples), 1)
+
+    def test_sleep_before_charge_and_between_short_blocks(self):
+        h = self.h
+        h.observe(True, 20, 0, CONTEXT, charging=False)
+        self.assertIsNone(h.active)
+        h.observe(True, None, None, CONTEXT, charging=False)
+        h.observe(True, 30, 0, CONTEXT, charging=True)
+        h.observe(True, 50, 6, CONTEXT, charging=False)
+        self.assertEqual(h.samples, [])
+        h.observe(True, None, None, CONTEXT)
+        h.observe(True, None, None, CONTEXT, charging=True)
+        h.observe(True, 50, 6, CONTEXT, charging=True)
+        h.observe(True, 70, 12, CONTEXT, charging=False)
+        self.assertAlmostEqual(h.samples[0], 27.6)
+        h.observe(True, None, None, CONTEXT, charging=False)
+        h.observe(False, None, None, CONTEXT)
+        self.assertEqual(len(h.samples), 1)
+
+    def test_checkpoint_replaced_on_resume_and_late_report(self):
+        h = self.h
+        h.observe(True, 20, 0, CONTEXT, charging=True)
+        self.assertTrue(h.observe(True, 60, 12, CONTEXT, charging=False))
+        self.assertFalse(h.observe(True, 60, 12, CONTEXT, charging=False))
+        h.observe(True, 60, 12, CONTEXT, charging=True)
+        h.observe(True, 80, 17, CONTEXT, charging=False)
+        h.observe(True, 80, 17.5, CONTEXT, charging=False)
+        h.observe(False, None, None, CONTEXT)
+        self.assertEqual(len(h.samples), 1)
+        self.assertAlmostEqual(h.samples[0], 17.5 * 92 / 60)
+
+    def test_reload_after_checkpoint_prevents_duplicate_sample(self):
+        self.h.observe(True, 20, 0, CONTEXT, charging=True)
+        self.h.observe(True, 60, 12, CONTEXT, charging=False)
+        restored = module.BatteryHealth()
+        restored.restore(self.h.export(), CONTEXT)
+        restored.observe(True, 60, 12, CONTEXT, charging=True)
+        restored.observe(True, 100, 24, CONTEXT, charging=False)
+        self.assertTrue(restored.observe(False, None, None, CONTEXT))
+        self.assertEqual(len(restored.samples), 1)
+        self.assertFalse(restored.export()["recorded"])
+
+    def test_reset_after_pause_keeps_only_last_valid_stop(self):
+        self.h.observe(True, 20, 0, CONTEXT, charging=True)
+        self.h.observe(True, 60, 12, CONTEXT, charging=False)
+        self.h.observe(True, 60, 0, CONTEXT, charging=True)
+        self.assertTrue(self.h.blocked)
+        self.h.observe(False, None, None, CONTEXT)
         self.assertEqual(len(self.h.samples), 1)

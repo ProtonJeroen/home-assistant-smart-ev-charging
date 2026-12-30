@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import datetime, timedelta
+from math import isfinite
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
@@ -58,11 +59,12 @@ from .const import (
 )
 from .battery_health import BatteryHealth
 from .charger_control import ChargerControl
-from .models import ChargingEstimate, ChargingPlan, ChargingRequest
+from .models import ChargingEstimate, ChargingPlan, ChargingRequest, PriceSlot
 from .planner import (
     calculate_charging_estimate,
     calculate_rolling_plan,
     calculate_smart_plan,
+    price_coverage_complete,
 )
 from .price import parse_price_slots
 
@@ -76,6 +78,12 @@ class SmartEVChargingRuntime:
         self.control = ChargerControl(self)
         self.battery_health = BatteryHealth()
         self._health_store = None
+        self._price_key = None
+        self._complete_prices: tuple[PriceSlot, ...] = ()
+        self._request_since: datetime | None = None
+        self._progress_since: datetime | None = None
+        self._progress_soc: float | None = None
+        self._no_power_since: datetime | None = None
         self._listeners: set[Callable[[], None]] = set()
         self._tracked_external_entity_ids = self._configured_external_entity_ids()
         self._settings: dict[str, float | str | None] = {
@@ -110,11 +118,11 @@ class SmartEVChargingRuntime:
 
         self._health_store = Store(self.hass, 1, f"smart_ev_charging.health.{self.entry.entry_id}")
         self.battery_health.restore(await self._health_store.async_load(), self.health_context)
-        self._update_battery_health()
         self.entry.async_on_unload(self.control.cancel)
+        self._update_battery_health()
+        self._track_progress()
         self.control.schedule()
-        tracked_entities = [self.entry.data[CONF_SOC_ENTITY]]
-        tracked_entities.extend(sorted(self._tracked_external_entity_ids))
+        tracked_entities = sorted(self._tracked_external_entity_ids)
 
         self.entry.async_on_unload(
             async_track_state_change_event(
@@ -152,6 +160,7 @@ class SmartEVChargingRuntime:
     @callback
     def _notify(self) -> None:
         self._update_battery_health()
+        self._track_progress()
         self.control.schedule()
         self._notify_listeners()
 
@@ -162,22 +171,37 @@ class SmartEVChargingRuntime:
 
     @property
     def health_context(self) -> list:
-        return [self.battery_capacity_kwh, self.charge_efficiency,
-                self.entry.data[CONF_SOC_ENTITY], self.charger_connected_entity_id,
-                self.charger_session_energy_entity_id]
+        return [
+            self.battery_capacity_kwh, self.charge_efficiency,
+            self._configured_option_entity_id(CONF_SOC_ENTITY),
+            self.charger_connected_entity_id, self.charger_session_energy_entity_id,
+            self.charger_power_entity_id, self.charger_status_entity_id,
+        ]
+
+    def _recent_report(self, entity_id: str | None) -> bool:
+        state = self._source_state(entity_id)
+        reported = getattr(state, "last_reported", None)
+        return reported is not None and dt_util.now() - reported <= timedelta(minutes=15)
 
     def _update_battery_health(self) -> None:
-        connected = self.charger_connected
-        soc, energy = self.current_soc, self.charger_session_energy_kwh
-        # Never learn from cached values that have not been reported recently.
-        for entity_id in (self.entry.data[CONF_SOC_ENTITY],
-                          self.charger_session_energy_entity_id):
-            state = self.hass.states.get(entity_id) if entity_id else None
-            reported = getattr(state, "last_reported", None)
-            if reported is None or dt_util.now() - reported > timedelta(minutes=15):
-                soc = energy = None
+        context = self.health_context
+        soc = self.current_soc if self._recent_report(self._configured_option_entity_id(CONF_SOC_ENTITY)) else None
+        energy = (self.charger_session_energy_kwh
+                  if self._recent_report(self.charger_session_energy_entity_id) else None)
+        charging = None
+        power = self.charger_power_w
+        if (self._recent_report(self.charger_power_entity_id)
+                and power is not None and isfinite(power) and power >= 0):
+            charging = power > 0
+        elif self._recent_report(self.charger_status_entity_id):
+            if self.charger_status == "charging":
+                charging = True
+            elif self.charger_status in ("awaiting_start", "completed", "paused", "stopped"):
+                charging = False
+
         changed = self.battery_health.observe(
-            connected, soc, energy, self.health_context)
+            self.charger_connected, soc, energy, context, charging=charging
+        )
         if changed and self._health_store is not None:
             self._health_store.async_delay_save(self.battery_health.export, 5)
 
@@ -188,7 +212,7 @@ class SmartEVChargingRuntime:
 
     @property
     def current_soc(self) -> float | None:
-        state = self.hass.states.get(self.entry.data[CONF_SOC_ENTITY])
+        state = self.hass.states.get(self._configured_option_entity_id(CONF_SOC_ENTITY))
         if state is None or state.state in (STATE_UNKNOWN, STATE_UNAVAILABLE):
             return None
         try:
@@ -237,6 +261,10 @@ class SmartEVChargingRuntime:
     def _configured_external_entity_ids(self) -> set[str]:
         """Return external entities that must trigger runtime refreshes."""
         entity_ids: set[str] = set()
+        soc_entity = self._configured_option_entity_id(CONF_SOC_ENTITY)
+        if soc_entity:
+            entity_ids.add(soc_entity)
+
         price_entity = self._configured_price_entity_id()
         if price_entity:
             entity_ids.add(price_entity)
@@ -400,7 +428,7 @@ class SmartEVChargingRuntime:
         return ready_time - timedelta(minutes=estimate.duration_minutes)
 
     @property
-    def price_slots(self):
+    def live_price_slots(self):
         """Return normalized price slots from the selected HA entity."""
         entity_id = self.price_entity_id
         if not entity_id:
@@ -418,6 +446,87 @@ class SmartEVChargingRuntime:
             state.attributes.get(PRICE_ATTRIBUTE),
             timezone,
         )
+
+    def _planning_prices(self) -> tuple[tuple[PriceSlot, ...], bool]:
+        """Keep a complete forecast across transient gaps, only for this deadline."""
+        live = self.live_price_slots
+        ready = self.target_ready_time
+        now = dt_util.now()
+        key = (self.charging_mode, self.price_entity_id, ready)
+        if key != self._price_key:
+            self._price_key = key
+            self._complete_prices = ()
+        if self.charging_mode != MODE_SMART or ready is None or ready <= now:
+            self._complete_prices = ()
+            return live, False
+
+        # Never count the same minutes twice during overlapping publications.
+        relevant = [slot for slot in live if slot.start < ready and slot.end > now]
+        if any(a.end > b.start for a, b in zip(relevant, relevant[1:])):
+            live = ()
+        if live and price_coverage_complete(live, now, ready):
+            self._complete_prices = live
+        elif self._complete_prices:
+            return self._complete_prices, True
+        return live, False
+
+    @property
+    def price_slots(self) -> tuple[PriceSlot, ...]:
+        return self._planning_prices()[0]
+
+    @property
+    def using_saved_prices(self) -> bool:
+        return self._planning_prices()[1]
+
+    def _track_progress(self) -> None:
+        """Sample on updates, never advance timers just by reading a sensor."""
+        now = dt_util.now()
+        soc = self.current_soc
+        if (self.charging_mode not in (MODE_SMART, MODE_READY_BY_DEPARTURE)
+                or self.departure is None or soc is None or not self.preferred_charge_now):
+            self._request_since = self._progress_since = self._no_power_since = None
+            self._progress_soc = None
+            return
+        if self._request_since is None:
+            self._request_since = now
+        if self._progress_soc is None or soc > self._progress_soc:
+            self._progress_soc = soc
+            self._progress_since = now
+        power = self.charger_power_w
+        if power is not None and isfinite(power) and power > 0:
+            self._no_power_since = None
+        else:
+            self._no_power_since = self._no_power_since or now
+
+    @property
+    def departure_warning(self) -> str | None:
+        """Report risk without bypassing control gates or changing requested power."""
+        departure = self.departure
+        if (self.charging_mode not in (MODE_SMART, MODE_READY_BY_DEPARTURE)
+                or departure is None or self.target_reached):
+            return None
+        estimate = self.charging_estimate
+        if estimate is None:
+            return "soc_unavailable"
+        now = dt_util.now()
+        remaining = (departure - now).total_seconds() / 3600
+        if remaining < estimate.duration_minutes / 60:
+            return "insufficient_time"
+        if self._request_since is None or now - self._request_since < timedelta(minutes=5):
+            return None
+        if self.charger_power_entity_id:
+            power = self.charger_power_w
+            if self._no_power_since is not None:
+                if now - self._no_power_since >= timedelta(minutes=5):
+                    return "no_power" if power == 0 else "power_unavailable"
+            elif power is not None and power * remaining < estimate.grid_energy_kwh * 1000:
+                return "low_power"
+        # Allow at least two percentage points of expected progress for coarse SOC.
+        minutes = max(15, 120 * self.battery_capacity_kwh /
+                      (self.charge_power_kw * self.charge_efficiency))
+        if self._progress_since and now - self._progress_since >= timedelta(minutes=minutes):
+            return "no_soc_progress"
+        return None
 
     @property
     def smart_plan(self) -> ChargingPlan | None:
@@ -553,6 +662,7 @@ class SmartEVChargingRuntime:
         return {
             "price_source": self.price_entity_id,
             "coverage_complete": plan.coverage_complete,
+            "using_saved_prices": self.using_saved_prices,
             "required_minutes": round(plan.required_minutes, 1),
             "planned_minutes": round(plan.planned_minutes, 1),
             "planned_slot_count": len(plan.slots),
