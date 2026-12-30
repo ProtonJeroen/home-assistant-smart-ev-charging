@@ -46,7 +46,7 @@ def calculate_charging_estimate(request: ChargingRequest) -> ChargingEstimate:
     )
 
 
-def _price_coverage_complete(
+def price_coverage_complete(
     price_slots: tuple[PriceSlot, ...],
     window_start: datetime,
     window_end: datetime,
@@ -93,7 +93,7 @@ def calculate_smart_plan(
     if required_minutes < 0:
         raise ValueError("required_minutes must not be negative")
 
-    coverage_complete = _price_coverage_complete(
+    coverage_complete = price_coverage_complete(
         price_slots, window_start, window_end
     )
 

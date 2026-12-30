@@ -1,6 +1,6 @@
 """Binary sensors for Smart EV Charging."""
 
-from homeassistant.components.binary_sensor import BinarySensorEntity
+from homeassistant.components.binary_sensor import BinarySensorDeviceClass, BinarySensorEntity
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
@@ -19,6 +19,7 @@ async def async_setup_entry(
     entities: list[BinarySensorEntity] = [
         SmartEVPreferredChargeNowBinarySensor(runtime),
         SmartEVMustChargeNowBinarySensor(runtime),
+        DepartureRiskSensor(runtime),
     ]
     if runtime.charger_connected_entity_id:
         entities.append(SmartEVChargerConnectedBinarySensor(runtime))
@@ -71,3 +72,26 @@ class SmartEVChargerConnectedBinarySensor(
     @property
     def is_on(self) -> bool | None:
         return self.runtime.charger_connected
+
+
+class DepartureRiskSensor(SmartEVChargingEntity, BinarySensorEntity):
+    """Warn when measured progress puts the departure target at risk."""
+
+    _attr_translation_key = "departure_risk"
+    _attr_device_class = BinarySensorDeviceClass.PROBLEM
+
+    def __init__(self, runtime: SmartEVChargingRuntime) -> None:
+        super().__init__(runtime, "departure_risk")
+
+    @property
+    def is_on(self) -> bool:
+        return self.runtime.departure_warning is not None
+
+    @property
+    def extra_state_attributes(self):
+        return {
+            "reason": self.runtime.departure_warning,
+            "using_saved_prices": self.runtime.using_saved_prices,
+            "measured_power_w": self.runtime.charger_power_w,
+            "requested_power_w": self.runtime.requested_power_w,
+        }
