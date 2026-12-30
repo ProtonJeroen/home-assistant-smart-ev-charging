@@ -67,6 +67,9 @@
   },
   "entity": {
     "binary_sensor": {
+      "departure_risk": {
+        "name": "Laaddoel bij vertrek in gevaar"
+      },
       "must_charge_now": {
         "name": "Moet nu laden"
       },

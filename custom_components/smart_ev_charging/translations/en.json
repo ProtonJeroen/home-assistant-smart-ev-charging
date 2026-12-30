@@ -67,6 +67,9 @@
   },
   "entity": {
     "binary_sensor": {
+      "departure_risk": {
+        "name": "Departure charge target at risk"
+      },
       "must_charge_now": {
         "name": "Must charge now"
       },

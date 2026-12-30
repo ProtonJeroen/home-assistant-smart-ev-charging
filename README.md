@@ -324,3 +324,33 @@ is activated. When new prices arrive the plan is recalculated.
 
 Departure-based planning remains limited by departure minus the safety margin.
 `Charge now` remains immediate. Charger safety controls are unchanged.
+
+## Departure recovery and monitoring (v0.6.6)
+
+In Smart charge with departure, the planner keeps the most recent complete
+price forecast in memory for the same price source and ready time. If an
+update is unavailable, has gaps or contains overlapping intervals, the
+planner uses that forecast for the remaining window. It still recalculates
+from the current SOC, time, target and charging settings. The plan attribute
+`using_saved_prices` identifies this fallback. A complete new forecast
+can move charging to cheaper slots. Reloading or restarting clears the cache.
+
+Before the first complete forecast, Smart charge waits for prices until
+the latest safe start. Both departure modes can then request charging
+without prices. A valid SOC and all charger control checks remain required.
+The mode without departure does not use this fallback.
+
+The **Departure charge target at risk** problem binary sensor can trigger
+a Home Assistant notification automation. Its `reason` attribute reports:
+
+- `soc_unavailable` or `insufficient_time` when SOC is missing or even the
+  configured charging rate cannot reach the target by departure.
+- `no_power` or `power_unavailable` after five minutes without positive
+  readings from a configured power sensor during a continuous request.
+- `low_power` if, after five minutes of requesting charge, the latest measured
+  rate would miss departure even if sustained until then.
+- `no_soc_progress` after at least 15 minutes without a SOC increase during
+  a request (longer if two percentage points normally take longer).
+
+These warnings are advisory. They do not override the charger or send push
+notifications on their own. Monitor the control status for blocked commands.
